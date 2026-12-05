@@ -1,0 +1,33 @@
+name: Compilar Serein
+
+on:
+  workflow_dispatch: # Permite iniciar a compilação manualmente por um botão
+
+jobs:
+  build:
+    # Mude para 'windows-latest' se quiser gerar um .exe para Windows
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código-fonte
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Passo necessário apenas no Linux para bibliotecas gráficas (egui/wgpu)
+      - name: Instalar dependências do sistema (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
+
+      - name: Compilar projeto (Release)
+        run: cargo build --release
+
+      - name: Salvar executável para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: serein-compilado
+          # No Windows, mude o caminho abaixo para: target/release/*.exe
+          path: target/release/serein
