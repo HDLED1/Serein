@@ -217,7 +217,9 @@ impl Default for AppPreferences {
 			input_percent: 100,
 			output_percent: 100,
 			gpu_preference: Default::default(),
-			graphics_api: Default::default(),
+			// First launch renders through the glow compatibility backend; a saved
+			// preference from any build always wins over this default.
+			graphics_api: model::GraphicsApi::Glow,
 			steady_refresh_rate: false,
 			steady_refresh_prompted: false,
 			keybinds: Default::default(),
@@ -2612,7 +2614,9 @@ mod tests {
 		);
 		// Older rows show no cosmetics (they are opt-in) and keep the historical budgets.
 		let legacy: AppPreferences = serde_json::from_str("{}").unwrap();
-		assert_eq!(legacy.graphics_api, model::GraphicsApi::Automatic);
+		// GL2 fork: a row that predates the graphics API preference falls back to the
+		// glow compatibility backend; rows that stored a value keep it (see below).
+		assert_eq!(legacy.graphics_api, model::GraphicsApi::Glow);
 		assert_eq!(legacy.cosmetics, model::CosmeticPreferences::default());
 		assert_eq!(legacy.image_cache, model::CachePreferences::default());
 		assert_eq!(legacy.time_format, model::TimeFormat::Auto);

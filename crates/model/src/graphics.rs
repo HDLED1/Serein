@@ -66,9 +66,14 @@ impl<'de> serde::Deserialize<'de> for GpuPreference {
 }
 
 /// Device-local rendering API preference. Unknown keys from newer builds use Automatic.
+///
+/// `Glow` is the fork's compatibility renderer: eframe's glow backend draws with plain
+/// OpenGL 2.1 (or GLES 2.0) shaders, so drivers that predate the wgpu minimum still
+/// present. The remaining entries select a wgpu backend for machines with modern drivers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GraphicsApi {
+	Glow,
 	Vulkan,
 	#[serde(rename = "directx12")]
 	DirectX12,
@@ -79,7 +84,8 @@ pub enum GraphicsApi {
 	Automatic,
 }
 impl GraphicsApi {
-	pub const ALL: [Self; 5] = [
+	pub const ALL: [Self; 6] = [
+		Self::Glow,
 		Self::Automatic,
 		Self::Vulkan,
 		Self::DirectX12,
@@ -88,6 +94,7 @@ impl GraphicsApi {
 	];
 	pub fn label(self) -> &'static str {
 		match self {
+			Self::Glow => "OpenGL 2.1",
 			Self::Automatic => "Automatic",
 			Self::Vulkan => "Vulkan",
 			Self::DirectX12 => "DirectX 12",

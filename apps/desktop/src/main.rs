@@ -121,6 +121,28 @@ fn main() -> eframe::Result {
 			std::process::exit(2);
 		}
 	}
+	// `--software` draws with Mesa's llvmpipe instead of the GPU, for machines whose driver
+	// cannot open even an OpenGL 2.1 context. The variables must exist before the GL driver
+	// loads, and this workspace forbids unsafe `std::env::set_var`, so the client relaunches
+	// itself once with the software environment applied.
+	let software = std::env::args().any(|arg| arg == "--software");
+	if software && std::env::var_os("SEREIN_SOFTWARE").is_none() {
+		eprintln!("[Serein] --software: restarting with Mesa software rendering (llvmpipe)");
+		let relaunched = std::env::current_exe().ok().and_then(|exe| {
+			std::process::Command::new(exe)
+				.args(std::env::args_os().skip(1))
+				.env("SEREIN_SOFTWARE", "1")
+				// Mesa honors these; drivers outside Mesa ignore them harmlessly.
+				.env("LIBGL_ALWAYS_SOFTWARE", "1")
+				.env("GALLIUM_DRIVER", "llvmpipe")
+				.spawn()
+				.ok()
+		});
+		if relaunched.is_some() {
+			return Ok(());
+		}
+		eprintln!("[Serein] Could not relaunch for software rendering; continuing on this GPU.");
+	}
 	platform::memory::tune_allocator();
 	#[cfg(all(debug_assertions, feature = "demo"))]
 	if std::env::args().any(|arg| arg == "--demo")
@@ -566,6 +588,8 @@ fn main() -> eframe::Result {
 			cfg!(target_os = "linux") && value.custom_title_bar,
 		)
 	};
+	// `--software` or a saved OpenGL 2.1 preference select the glow renderer for this run.
+	let glow_renderer = software || graphics_api == model::GraphicsApi::Glow;
 	#[cfg(feature = "demo")]
 	let transparency_available =
 		transparency_available || demo && std::env::args().any(|arg| arg == "--demo-transparency");
@@ -614,7 +638,13 @@ fn main() -> eframe::Result {
 				builder
 			}
 		},
-		renderer: eframe::Renderer::Wgpu,
+		// The glow backend draws with plain OpenGL 2.1; wgpu stays for machines whose
+		// drivers answer Vulkan, DirectX 12 or Metal. wgpu_options is ignored under glow.
+		renderer: if glow_renderer {
+			eframe::Renderer::Glow
+		} else {
+			eframe::Renderer::Wgpu
+		},
 		wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
 			wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(gpu::setup(
 				gpu_preference,
@@ -641,6 +671,7 @@ fn main() -> eframe::Result {
 				demo,
 				frame_sample,
 				transparency_available,
+				glow_renderer,
 				preferences,
 				store,
 			)?;
@@ -1101,6 +1132,8 @@ struct Desktop {
 	connection: Option<connection::Connection>,
 	state: State,
 	messaging: ui::MessagingUi,
+	/// Set once `logic` names the glow driver; the GL strings are only asked for once.
+	glow_reported: bool,
 	/// Last invite counter a local Rich Presence client published, so it opens exactly once.
 	rpc_invite_seen: u64,
 	pointer: pointer::Pointer,
@@ -1766,6 +1799,7 @@ impl Desktop {
 		demo: bool,
 		frame_sample: Option<(Duration, Duration)>,
 		transparency_available: bool,
+		glow_renderer: bool,
 		preferences: Result<local_store::AppPreferences, local_store::StoreError>,
 		local_store: Option<local_store::LocalStore>,
 	) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -2145,7 +2179,16 @@ impl Desktop {
 		messaging.tray_available = platform::tray::supported();
 		messaging.startup_graphics_api = messaging.graphics_api;
 		messaging.available_graphics_apis = gpu::available_apis();
-		messaging.graphics_api_env_override = eframe::wgpu::Backends::from_env().is_some();
+		messaging.graphics_api_env_override =
+			!glow_renderer && eframe::wgpu::Backends::from_env().is_some();
+		if glow_renderer {
+			// `--software` renders glow even when a wgpu API is saved: the UI must describe
+			// the renderer that is actually running, not the one the preference asks for.
+			messaging.graphics_api = model::GraphicsApi::Glow;
+			messaging.startup_graphics_api = model::GraphicsApi::Glow;
+			// The first `logic` frame replaces this with the driver's own renderer string.
+			messaging.gpu_adapter = model::GraphicsApi::Glow.label().to_owned();
+		}
 		// Name the adapter actually in use; a mismatch with the preference is the useful
 		// detail in a graphics bug report.
 		if let Some(render_state) = cc.wgpu_render_state.as_ref() {
@@ -2813,6 +2856,7 @@ impl Desktop {
 			connection: None,
 			state,
 			messaging,
+			glow_reported: false,
 			rpc_invite_seen: 0,
 			pointer: pointer::Pointer::default(),
 			downloads: downloads::Downloads::default(),
@@ -6471,7 +6515,7 @@ impl eframe::App for Desktop {
 			ctx.request_repaint();
 		}
 	}
-	fn on_exit(&mut self) {
+	fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
 		diagnostics::record(
 			diagnostics::Category::App,
 			diagnostics::Level::Info,
@@ -6542,6 +6586,21 @@ impl eframe::App for Desktop {
 		self.video.active() || self.voice.shows_video() || self.messaging.has_active_animations()
 	}
 	fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+		// Name the actual OpenGL driver once. The wgpu path reports its adapter at creation,
+		// but a glow context only reaches the app with the first presented frame.
+		if !self.glow_reported
+			&& let Some(driver) = eframe::glow_driver()
+		{
+			self.glow_reported = true;
+			self.messaging.gpu_adapter = driver.to_owned();
+			if gpu::glow_requires_native_title_bar(driver) {
+				self.messaging.native_title_bar_required = true;
+				eprintln!(
+					"[Serein] Using native Windows title bar for {} to avoid OpenGL window offset",
+					self.messaging.gpu_adapter
+				);
+			}
+		}
 		// Last frame's shapes are painted; video textures retired since then can go.
 		gpu_video::collect();
 		let presenter = paint_only_requester(frame);

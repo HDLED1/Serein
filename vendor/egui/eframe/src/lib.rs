@@ -158,6 +158,17 @@ pub use {egui, egui::emath, egui::epaint};
 #[cfg(feature = "glow")]
 pub use {egui_glow, glow};
 
+/// The OpenGL driver strings reported by the window's glow context, e.g.
+/// `"Mesa Intel(R) UHD Graphics (4.6 (Compatibility Profile) Mesa 25.0)"`.
+///
+/// The wgpu renderer reports its adapter through `RenderState`; the glow context has no
+/// adapter handle, so apps on the glow renderer read these strings instead. Recorded once
+/// while the context is first current; `None` until then and on every other renderer.
+#[cfg(feature = "glow")]
+pub fn glow_driver() -> Option<&'static str> {
+    native::glow_integration::gl_driver()
+}
+
 #[cfg(feature = "wgpu_no_default_features")]
 pub use {egui_wgpu, egui_wgpu::SurfaceConfig, egui_wgpu::WgpuConfiguration, egui_wgpu::wgpu};
 

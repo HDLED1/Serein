@@ -26,6 +26,17 @@ use winit::{
 };
 
 use ahash::HashMap;
+
+/// Serein GL2 fork: the OpenGL driver strings, recorded once while the context is first
+/// current. The wgpu renderer reports its adapter through `RenderState`; the glow context
+/// has no adapter handle, so the app's settings screen reads these strings instead.
+static GL_DRIVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The OpenGL driver strings for the window's glow context, e.g.
+/// `"Mesa Intel(R) UHD Graphics (4.6 (Compatibility Profile) Mesa 25.0)"`.
+pub fn gl_driver() -> Option<&'static str> {
+    GL_DRIVER.get().map(String::as_str)
+}
 use egui::{
     DeferredViewportUiCallback, ImmediateViewport, OrderedViewportIdMap, ViewportBuilder,
     ViewportClass, ViewportId, ViewportIdPair, ViewportInfo, ViewportOutput,
@@ -314,6 +325,16 @@ impl<'app> GlowWinitApp<'app> {
                 glutin_window_context.get_proc_address(&s)
             }))
         };
+
+        // `initialize_window` above made the context current, so the strings answer here.
+        let _ = GL_DRIVER.set(unsafe {
+            use glow::HasContext as _;
+            format!(
+                "{} ({})",
+                gl.get_parameter_string(glow::RENDERER),
+                gl.get_parameter_string(glow::VERSION)
+            )
+        });
 
         let painter = egui_glow::Painter::new(
             gl,

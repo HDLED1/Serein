@@ -45,8 +45,14 @@ DX12 launches successfully; the new default still needs native Windows validatio
 macOS and Linux retain their existing backend defaults.
 
 General → Graphics now offers a **Graphics API** picker alongside the GPU preference.
-It lists Automatic and the APIs compiled for the current platform (Vulkan, DirectX 12,
-Metal or OpenGL); an installed driver and a presentable adapter are still required.
+The GL2 fork adds the glow compatibility renderer (`OpenGL 2.1`), which needs no wgpu
+backend at all and is the default on a fresh install; the picker still lists Automatic
+and the wgpu APIs compiled for the current platform (Vulkan, DirectX 12, Metal or
+OpenGL); an installed driver and a presentable adapter are still required. The glow
+renderer's driver strings surface in settings through `eframe::glow_driver()`, and the
+legacy Intel Windows title-bar workaround applies to them too. `--software` relaunches
+the client with Mesa's software rasterizer (`LIBGL_ALWAYS_SOFTWARE=1` and
+`GALLIUM_DRIVER=llvmpipe`) for machines whose driver cannot open even a 2.1 context.
 The device-local choice is saved in SQLite and applies on the next launch. An explicit
 API is ranked before the GPU preference; when no adapter for it can present, selection
 falls back to the normal Automatic candidates and reports the fallback on stderr.

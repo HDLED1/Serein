@@ -257,3 +257,19 @@ Layout, shaping and atlas budgeting are unchanged.
 3. Regenerate `patches/` with `git format-patch -N --zero-commit --no-signature`, update the
    revision in the root `Cargo.toml`, `THIRD_PARTY_NOTICES.md` and license provenance, and
    remove a crate from this directory and the `[patch]` table once none of its patches remain.
+
+## GL2 fork local edits
+
+The GL2 fork (`FORK.md` at the repository root) adds two direct edits on top of the patch
+series above, both under `feature = "glow"`:
+
+1. `src/native/glow_integration.rs` — right after `glow::Context::from_loader_function`
+   creates the window's context (the context is current at that point), the driver strings
+   `GL_RENDERER` and `GL_VERSION` are recorded into a process-wide `OnceLock`
+   (`GL_DRIVER`). The wgpu renderer reports its adapter through `RenderState`; the glow
+   context has no adapter handle, so settings screens and bug reports read these strings
+   instead.
+2. `src/lib.rs` — `pub fn glow_driver() -> Option<&'static str>` exposes the recorded
+   strings safely, so the application never needs `unsafe` (the workspace forbids it;
+   the query itself lives here, where `unsafe` is already idiomatic). `mod
+   glow_integration` became `pub(crate)` for the path.

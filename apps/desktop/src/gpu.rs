@@ -52,6 +52,9 @@ pub fn setup(
 
 fn backend(api: GraphicsApi) -> Option<wgpu::Backend> {
 	match api {
+		// The glow compatibility renderer runs outside wgpu entirely; eframe picks its
+		// own OpenGL 2.1-capable context when `Renderer::Glow` is selected.
+		GraphicsApi::Glow => None,
 		GraphicsApi::Automatic => None,
 		GraphicsApi::Vulkan => Some(wgpu::Backend::Vulkan),
 		GraphicsApi::DirectX12 => Some(wgpu::Backend::Dx12),
@@ -63,10 +66,15 @@ fn backend(api: GraphicsApi) -> Option<wgpu::Backend> {
 /// List platform/build support without initializing drivers, particularly Intel Vulkan on Windows.
 pub fn available_apis() -> Vec<GraphicsApi> {
 	let enabled = wgpu::Instance::enabled_backend_features();
-	GraphicsApi::ALL
+	// The glow renderer needs only OpenGL 2.1 / GLES 2.0, so it is offered first on
+	// every platform regardless of which wgpu backends this build enables.
+	let mut apis: Vec<GraphicsApi> = GraphicsApi::ALL
 		.into_iter()
+		.filter(|api| *api != GraphicsApi::Glow)
 		.filter(|api| backend(*api).is_none_or(|backend| enabled.contains(backend.into())))
-		.collect()
+		.collect();
+	apis.insert(0, GraphicsApi::Glow);
+	apis
 }
 
 fn backend_policy(
@@ -156,6 +164,18 @@ fn prefer_integrated(preference: GpuPreference) -> bool {
 /// Describes an adapter for settings and bug reports.
 pub fn describe(info: &wgpu::AdapterInfo) -> String {
 	format!("{} ({:?})", info.name, info.backend)
+}
+
+/// The same legacy Intel OpenGL offset as the wgpu GL backend (#965, #1126): the presented
+/// surface origin follows the caption styles no matter which OpenGL client asks for it.
+/// The glow renderer only exposes driver strings, so classify those instead of an adapter.
+pub fn glow_requires_native_title_bar(driver: &str) -> bool {
+	if !cfg!(target_os = "windows") {
+		return false;
+	}
+	let driver = driver.to_ascii_lowercase();
+	let software = driver.contains("llvmpipe") || driver.contains("software");
+	!software && driver.contains("intel")
 }
 
 /// Legacy Intel OpenGL drivers on Windows compute the presented surface origin from the
