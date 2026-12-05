@@ -7,12 +7,25 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      # Baseline x86-64 v1 (SSE2): roda em qualquer CPU x86-64,
+      # inclusive Intel Celeron E3300 (sem SSE4/AVX).
+      # NÃO trocar por target-cpu=native: o runner tem AVX2 e o
+      # binário travaria com SIGILL em CPUs antigas.
+      RUSTFLAGS: -C target-cpu=x86-64
+
     steps:
       - name: Baixar código-fonte
         uses: actions/checkout@v4
 
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Verificar target e baseline de CPU
+        run: |
+          rustc --version --verbose
+          echo "RUSTFLAGS = $RUSTFLAGS"
+          # Esperado: host x86_64-unknown-linux-gnu + target-cpu=x86-64 (v1)
 
       - name: Instalar dependências do sistema (Linux)
         run: |
@@ -43,6 +56,12 @@ jobs:
 
       - name: Compilar projeto (Release)
         run: cargo build --release
+
+      - name: Verificar binário (arquitetura e versão de glibc)
+        run: |
+          file target/release/serein
+          echo "Maior versão de glibc exigida pelo binário:"
+          objdump -T target/release/serein | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1
 
       - name: Salvar executável para download
         uses: actions/upload-artifact@v4
