@@ -1,3 +1,22 @@
+# Compila o Serein (Linux x64) de forma manual e publica o executável como artefato.
+#
+# Compatibilidade com CPUs antigas (ex.: Intel Celeron E3300):
+#   1. ISA: RUSTFLAGS fixa o baseline x86-64 v1 (SSE2) e as bibliotecas C/C++
+#      usam dispatch em runtime (BoringSSL, OpenH264, libopus) ou detecção de
+#      features no próprio crate (sonora-simd, rustfft, nnnoiseless, memchr,
+#      ahash). Nada exige SSE4/POPCNT/AVX na inicialização.
+#   2. Sistema: o ELF precisa nascer numa base glibc que máquinas antigas
+#      conseguem rodar. Por isso o build roda no container ubuntu:24.04
+#      (glibc 2.39), a mesma base do AppImage oficial — e a distro mais antiga
+#      que tem GTK >= 4.10 + WebKitGTK 6.0 exigidos em docs/platform-support.md.
+#      Antes, o job rodava direto no `ubuntu-latest` (26.04, glibc ~2.42) e o
+#      binário não abria em nenhuma distro de máquina antiga ("version
+#      'GLIBC_2.4x' not found"), que era o sintoma relatado no Celeron E3300.
+#
+# Limites honestos: para distros com glibc < 2.39 (Debian 12, Ubuntu 22.04,
+# Mint 21.x...) não existe build possível com WebKitGTK 6.0 — use o AppImage/
+# Flatpak publicados pelo projeto, que são os canais portáveis oficiais.
+
 name: Compilar Serein
 
 on:
@@ -5,66 +24,94 @@ on:
 
 jobs:
   build:
+    # Mesma base do job oficial do AppImage (.github/workflows/linux-packages.yml):
+    # é ela que define o piso de glibc do binário. Não subir sem reavaliar a
+    # compatibilidade com distros de máquinas antigas.
     runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 120
 
     env:
-      # Baseline x86-64 v1 (SSE2): roda em qualquer CPU x86-64,
-      # inclusive Intel Celeron E3300 (sem SSE4/AVX).
-      # NÃO trocar por target-cpu=native: o runner tem AVX2 e o
-      # binário travaria com SIGILL em CPUs antigas.
-      RUSTFLAGS: -C target-cpu=x86-64
+      # Baseline x86-64 v1 (SSE2): roda em qualquer CPU x86-64, inclusive Intel
+      # Celeron E3300 (Wolfdale-3M, 2008: até SSSE3 — sem SSE4.1/4.2, POPCNT,
+      # AES-NI, AVX). NÃO trocar por target-cpu=native: o runner tem AVX2 e o
+      # binário travaria com SIGILL em CPUs antigas. Caminhos SIMD otimizados
+      # (AVX2 etc.) continuam sendo compilados e escolhidos em runtime quando a
+      # CPU tem os recursos; em CPUs antigas cai no caminho SSE2/escalar.
+      # O código C/C++ é compilado pelo gcc do container, cujo padrão já é
+      # -march=x86-64 (baseline).
+      #
+      # -static-libstdc++: o OpenH264 e o RLottie trazem C++ dentro do binário;
+      # sem isso o ELF exigiria GLIBCXX_3.4.33 (libstdc++ do Ubuntu 24.04)
+      # além da glibc. Ligado estaticamente, depende só da glibc do container.
+      RUSTFLAGS: -C target-cpu=x86-64 -C link-arg=-static-libstdc++
 
     steps:
       - name: Baixar código-fonte
-        uses: actions/checkout@v4
-
-      - name: Instalar Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Verificar target e baseline de CPU
-        run: |
-          rustc --version --verbose
-          echo "RUSTFLAGS = $RUSTFLAGS"
-          # Esperado: host x86_64-unknown-linux-gnu + target-cpu=x86-64 (v1)
+        # O container base não tem git; o checkout baixa o fonte via API do
+        # GitHub (mesmo comportamento do job oficial do AppImage).
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Instalar dependências do sistema (Linux)
+        # Receita oficial do repositório para ubuntu:24.04 (build-essential,
+        # cmake, libclang, git, curl, GTK4, WebKitGTK 6.0, ALSA, PulseAudio,
+        # GStreamer). No container o job roda como root: nada de sudo.
+        run: bash packaging/linux/install-build-deps.sh
+
+      - name: Instalar Rust (versão fixada em rust-toolchain.toml)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxi-dev \
-            libxrandr-dev \
-            libxcursor-dev \
-            libvulkan-dev \
-            libssl-dev \
-            libgtk-4-dev \
-            libwebkitgtk-6.0-dev \
-            libasound2-dev \
-            libpulse-dev \
-            cmake \
-            libclang-dev \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
-            libgstreamer-plugins-bad1.0-dev \
-            gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad \
-            gstreamer1.0-libav
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Verificar toolchain e baseline de CPU
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          echo "RUSTFLAGS = $RUSTFLAGS"
+          # Esperado: 1.100.1 x86_64-unknown-linux-gnu + target-cpu=x86-64 (v1)
 
       - name: Compilar projeto (Release)
-        run: cargo build --release
+        run: cargo build --locked --release
 
-      - name: Verificar binário (arquitetura e versão de glibc)
+      - name: Verificar binário (arquitetura, libstdc++ e glibc)
         run: |
+          set -eu
           file target/release/serein
-          echo "Maior versão de glibc exigida pelo binário:"
-          objdump -T target/release/serein | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1
+
+          # 1) Arquitetura esperada.
+          if ! file target/release/serein | grep -q 'x86-64'; then
+            echo 'ERRO: o binário não é x86-64.'
+            exit 1
+          fi
+
+          # 2) Nada de libstdc++ dinâmica: deve ter sido ligada estaticamente
+          #    (-static-libstdc++). GLIBCXX no ELF significa dependência extra
+          #    que quebra máquinas antigas.
+          if objdump -T target/release/serein | grep -q 'GLIBCXX'; then
+            echo 'ERRO: o binário ainda exige GLIBCXX (libstdc++ dinâmica).'
+            exit 1
+          fi
+
+          # 3) Piso aceito de glibc: 2.39 (ubuntu:24.04 / WebKitGTK 6.0).
+          maior_aceita='GLIBC_2.39'
+          maior_glibc=$(objdump -T target/release/serein \
+            | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1)
+          echo "Maior versão de glibc exigida pelo binário: ${maior_glibc:-<nenhuma>}"
+          maior_encontrada=$(printf '%s\n' "$maior_aceita" \
+            "${maior_glibc:-GLIBC_0.0}" | sort -V | tail -n 1)
+          if [ "$maior_encontrada" != "$maior_aceita" ]; then
+            echo "ERRO: o binário passou a exigir $maior_glibc (piso aceito: $maior_aceita)."
+            echo 'A base do container subiu? Volte para ubuntu:24.04 ou reavalie o piso.'
+            exit 1
+          fi
+
+          echo 'OK: baseline x86-64 (SSE2) e glibc <= 2.39.'
 
       - name: Salvar executável para download
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.1
         with:
           name: serein-compilado
-          path: target/release/serein* 
+          path: target/release/serein 
