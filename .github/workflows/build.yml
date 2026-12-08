@@ -41,10 +41,17 @@ jobs:
       # O código C/C++ é compilado pelo gcc do container, cujo padrão já é
       # -march=x86-64 (baseline).
       #
-      # -static-libstdc++: o OpenH264 e o RLottie trazem C++ dentro do binário;
+      # Libstdc++ estática: o OpenH264 e o RLottie trazem C++ dentro do binário;
       # sem isso o ELF exigiria GLIBCXX_3.4.33 (libstdc++ do Ubuntu 24.04)
       # além da glibc. Ligado estaticamente, depende só da glibc do container.
-      RUSTFLAGS: -C target-cpu=x86-64 -C link-arg=-static-libstdc++
+      #
+      # IMPORTANTE: a flag -static-libstdc++ sozinha NÃO funciona aqui — é uma
+      # opção do driver g++, o rustc liga com `cc`, e os build scripts
+      # (openh264-sys2 etc.) passam -lstdc++ explícito na linha de ligação.
+      # Por isso o passo "Preparar linker..." cria um wrapper que troca
+      # -lstdc++/-lc++ pelo caminho absoluto do libstdc++.a; o rustc recebe esse
+      # wrapper via -C linker no passo de build (o gate abaixo valida o resultado).
+      RUSTFLAGS: -C target-cpu=x86-64
 
     steps:
       - name: Baixar código-fonte
@@ -66,15 +73,58 @@ jobs:
             | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Preparar linker com libstdc++ estática
+        # O rustc liga com `cc` e os build scripts C++ (openh264-sys2, rlottie)
+        # adicionam -lstdc++ dinâmica, o que exigiria GLIBCXX_3.4.33 na máquina
+        # do usuário. O wrapper abaixo troca -lstdc++/-lc++ pelo caminho
+        # absoluto do libstdc++.a: independe da ordem de argumentos e do
+        # --as-needed do linker. Exportado via GITHUB_ENV para o passo de build.
+        run: |
+          set -eu
+          libstdcxx_static="$(gcc -print-file-name=libstdc++.a)"
+          if [ ! -f "$libstdcxx_static" ]; then
+            libstdcxx_static="$(find /usr/lib/gcc -name 'libstdc++.a' 2>/dev/null | head -n 1)"
+          fi
+          test -n "$libstdcxx_static" && test -f "$libstdcxx_static"
+          echo "libstdc++.a encontrada: $libstdcxx_static"
+          mkdir -p target/linker
+          printf '%s\n' \
+            '#!/bin/bash' \
+            '# Substitui -lstdc++/-lc++ pela libstdc++ estatica (caminho absoluto).' \
+            'args=()' \
+            'espera_nome=false' \
+            'for a in "$@"; do' \
+            '  if $espera_nome; then' \
+            '    espera_nome=false' \
+            '    case "$a" in' \
+            '      stdc++|c++) args+=("$LIBSTDCXX_STATIC"); continue ;;' \
+            '    esac' \
+            '    args+=("-l" "$a")' \
+            '    continue' \
+            '  fi' \
+            '  case "$a" in' \
+            '    -lstdc++|-lc++) args+=("$LIBSTDCXX_STATIC") ;;' \
+            '    -l) espera_nome=true; args+=("$a") ;;' \
+            '    *) args+=("$a") ;;' \
+            '  esac' \
+            'done' \
+            'exec gcc "${args[@]}"' \
+            > target/linker/gcc-cxx-static
+          chmod +x target/linker/gcc-cxx-static
+          echo "LIBSTDCXX_STATIC=$libstdcxx_static" >> "$GITHUB_ENV"
+
       - name: Verificar toolchain e baseline de CPU
         run: |
           rustup show active-toolchain
           rustc --version --verbose
-          echo "RUSTFLAGS = $RUSTFLAGS"
+          echo "RUSTFLAGS efetivo = $RUSTFLAGS -C linker=$GITHUB_WORKSPACE/target/linker/gcc-cxx-static"
+          echo "libstdc++ estática: $LIBSTDCXX_STATIC"
           # Esperado: 1.100.1 x86_64-unknown-linux-gnu + target-cpu=x86-64 (v1)
 
       - name: Compilar projeto (Release)
-        run: cargo build --locked --release
+        run: |
+          RUSTFLAGS="$RUSTFLAGS -C linker=$GITHUB_WORKSPACE/target/linker/gcc-cxx-static" \
+            cargo build --locked --release
 
       - name: Verificar binário (arquitetura, libstdc++ e glibc)
         run: |
@@ -87,11 +137,12 @@ jobs:
             exit 1
           fi
 
-          # 2) Nada de libstdc++ dinâmica: deve ter sido ligada estaticamente
-          #    (-static-libstdc++). GLIBCXX no ELF significa dependência extra
-          #    que quebra máquinas antigas.
+          # 2) Nada de libstdc++ dinâmica: o wrapper do linker deve ter ligado
+          #    o libstdc++.a. GLIBCXX no ELF significa dependência extra que
+          #    quebra máquinas antigas.
           if objdump -T target/release/serein | grep -q 'GLIBCXX'; then
             echo 'ERRO: o binário ainda exige GLIBCXX (libstdc++ dinâmica).'
+            echo 'O wrapper target/linker/gcc-cxx-static foi aplicado pelo rustc?'
             exit 1
           fi
 
